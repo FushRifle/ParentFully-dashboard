@@ -256,7 +256,7 @@ export default function AffiliatesPage() {
    const showActions = ['applications', 'school_applications', 'partners', 'payouts'].includes(tab);
 
    return (
-      <div className="mx-auto max-w-[1440px] p-6">
+      <div className="w-full min-w-0 px-0 py-3">
          <div className="glass-panel glass-hero">
             <div className="flex flex-wrap items-center justify-between gap-5">
                <div>
@@ -286,7 +286,7 @@ export default function AffiliatesPage() {
             <div className="flex flex-wrap items-end gap-3">
                <div className="affiliate-status-filter flex flex-col gap-1">
                   <span className="text-xs text-muted-foreground">Status</span>
-                  <Select value={status || '__all__'} onValueChange={(v: any) => setStatus(v === '__all__' ? '' : v)}>
+                  <Select value={String(status || '__all__')} onValueChange={(value) => setStatus(value == null || value === '__all__' ? '' : String(value))}>
                      <SelectTrigger className="h-9 w-44">
                         <SelectValue placeholder="All statuses" />
                      </SelectTrigger>

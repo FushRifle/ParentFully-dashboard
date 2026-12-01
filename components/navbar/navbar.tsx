@@ -33,7 +33,7 @@ export const NavbarWrapper = ({ children }: Props) => {
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
          <nav className="relative z-40 flex h-[70px] shrink-0 items-center gap-5 border-b border-border/70 bg-background/85 px-4 backdrop-blur-xl sm:gap-8 sm:px-6">
             {/* Left: Title */}
-            <div className="flex min-w-0 shrink-0 items-center gap-4 sm:min-w-[220px]">
+            <div className="ml-12 flex min-w-0 items-center gap-4 sm:min-w-[220px] min-[960px]:ml-0">
                <div>
                   <h4 className="m-0 text-base font-semibold leading-tight text-foreground">{meta.title}</h4>
                   <p className="hidden text-xs text-muted-foreground sm:block">{meta.subtitle}</p>

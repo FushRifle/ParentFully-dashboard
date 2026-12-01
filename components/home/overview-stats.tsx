@@ -1,6 +1,8 @@
 import React from 'react';
 import Image from 'next/image';
-import { Baby, CircleDollarSign, DollarSign, Home, LucideIcon } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { supabase } from '@/supabase/client';
+import { Baby, CircleDollarSign, DollarSign, Home, LucideIcon, MessageSquare } from 'lucide-react';
 import type { AdminDashboardStats } from '../../types/api';
 import { OverviewCard, OverviewCardGrid } from '../shared/overview-card';
 
@@ -8,7 +10,7 @@ type StatItem = {
    id: string;
    label: string;
    description: string;
-   value: number;
+   value: number | null;
    icon: LucideIcon;
    href: string;
    color: string;
@@ -26,6 +28,15 @@ export const OverviewStats = ({
    loading: boolean;
    error: string | null;
 }) => {
+   const feedbackCount = useQuery({
+      queryKey: ['feedbacks', 'overview-count'],
+      queryFn: async () => {
+         const { count, error } = await supabase.from('feedbacks').select('id', { count: 'exact', head: true });
+         if (error) throw error;
+         return count;
+      },
+   });
+
    const items: StatItem[] = [
       {
          id: 'families',
@@ -66,6 +77,18 @@ export const OverviewStats = ({
          illustration: '/illustrations/overview/sub.png',
          illustrationAlt: 'Premium subscriptions',
       },
+      {
+         id: 'feedback',
+         label: 'Feedbacks',
+         description: 'Feedback, ideas, and bug reports',
+         value: feedbackCount.data ?? null,
+         icon: MessageSquare,
+         href: '/feedbacks',
+         color: '#8b5cf6',
+         tint: 'rgba(139,92,246,.1)',
+         illustration: null,
+         illustrationAlt: '',
+      },
    ];
 
    return (
@@ -76,17 +99,17 @@ export const OverviewStats = ({
                {error}
             </div>
          )}
-         <OverviewCardGrid columns={3}>
+         <OverviewCardGrid columns={4}>
             {items.map((item) => (
                <OverviewCard
                   key={item.id}
                   label={item.label}
-                  value={item.value.toLocaleString()}
+                  value={item.value?.toLocaleString() ?? '—'}
                   description={item.description}
                   icon={item.icon}
                   color={item.color}
                   href={item.href}
-                  loading={loading}
+                  loading={item.id === 'feedback' ? feedbackCount.isPending : loading}
                   illustration={
                      item.illustration === 'dollar-sign' ? (
                         <DollarSign aria-hidden="true" />

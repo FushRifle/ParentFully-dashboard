@@ -52,6 +52,7 @@ interface SubscriptionRecord {
    trial_ends_at?: string | null;
    status: string | null;
    amount: number | string | null;
+   currency?: string | null;
    start_date: string | null;
    end_date: string | null;
    cancelled_at: string | null;
@@ -207,11 +208,13 @@ const formatDate = (value: string | null) =>
       })
       : '—';
 
-const formatAmount = (value: SubscriptionRecord['amount']) => {
+const formatAmount = (value: SubscriptionRecord['amount'], currency?: string | null) => {
    if (value === null || value === undefined || value === '') return '—';
    const number = Number(value);
+   const code = currency?.trim().toUpperCase();
    return Number.isFinite(number)
       ? number.toLocaleString(undefined, {
+         ...(/^[A-Z]{3}$/.test(code ?? '') ? { style: 'currency', currency: code } : {}),
          minimumFractionDigits: 2,
          maximumFractionDigits: 2,
       })
@@ -558,7 +561,7 @@ export default function SubscriptionsPage() {
                      Clear
                   </button>
                )}
-               <TableExport rows={filteredRecords} filename="subscriptions" title="Subscriptions report" columns={[{ key: 'subscription_owner.name', label: 'Subscriber' }, { key: 'subscription_owner.email', label: 'Email' }, { key: 'plan_type', label: 'Plan' }, { key: 'status', label: 'Status', value: (record) => formatSubscriptionStatus(getRecordStatus(record), record) }, { key: 'amount', label: 'Amount' }, { key: 'payment_method', label: 'Payment method', value: (record) => formatPaymentMethod(record.payment_method) }, { key: 'auto_renewal', label: 'Auto renewal', value: (record) => record.auto_renewal ? 'On' : 'Off' }, { key: 'start_date', label: 'Started' }, { key: 'end_date', label: 'Ends' }]} />
+               <TableExport rows={filteredRecords} filename="subscriptions" title="Subscriptions report" columns={[{ key: 'subscription_owner.name', label: 'Subscriber' }, { key: 'subscription_owner.email', label: 'Email' }, { key: 'plan_type', label: 'Plan' }, { key: 'status', label: 'Status', value: (record) => formatSubscriptionStatus(getRecordStatus(record), record) }, { key: 'amount', label: 'Amount', value: (record) => formatAmount(record.amount, record.currency) }, { key: 'payment_method', label: 'Payment method', value: (record) => formatPaymentMethod(record.payment_method) }, { key: 'auto_renewal', label: 'Auto renewal', value: (record) => record.auto_renewal ? 'On' : 'Off' }, { key: 'start_date', label: 'Started' }, { key: 'end_date', label: 'Ends' }]} />
             </div>
          </Box>
 
@@ -643,7 +646,7 @@ export default function SubscriptionsPage() {
                               <Table.Cell>
                                  <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
                                     <strong className="subscription-amount">
-                                       {formatAmount(record.amount)}
+                                       {formatAmount(record.amount, record.currency)}
                                     </strong>
                                  </NextLink>
                               </Table.Cell>
