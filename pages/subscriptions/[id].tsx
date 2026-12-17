@@ -73,9 +73,10 @@ export default function SubscriptionDetailPage() {
       finally { setSaving(false); }
    };
    const downgradeToFree = async () => {
-      if (!subscription.user?.email || !window.confirm(`Downgrade ${subscription.user.email} to the free plan?`)) return;
+      const email = subscription?.user?.email;
+      if (!email || !window.confirm(`Downgrade ${email} to the free plan?`)) return;
       setDowngrading(true); setError(null);
-      try { await api.post('/v2/admin/subscription-overrides/downgrade-free', { email: subscription.user.email, reason: 'Downgraded from the admin dashboard' }); await load(); }
+      try { await api.post('/v2/admin/subscription-overrides/downgrade-free', { email, reason: 'Downgraded from the admin dashboard' }); await load(); }
       catch (err: any) { setError(err?.response?.data?.message ?? 'Unable to downgrade this account.'); }
       finally { setDowngrading(false); }
    };

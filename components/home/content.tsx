@@ -17,6 +17,7 @@ import { TableExport } from '../shared/table-export';
 import { Box } from '../styles/box';
 import { Flex } from '../styles/flex';
 import { OverviewStats } from './overview-stats';
+import { getSubscriptionStatistics } from '@/services/adminService';
 import { useUserStats } from '../../hooks/user/useUserStats';
 
 type OverviewSession = {
@@ -62,11 +63,17 @@ export const Content = () => {
       retry: 1,
    });
 
+   const accountStatistics = useQuery({ queryKey: ['subscription-statistics'], queryFn: getSubscriptionStatistics });
+   const ownerCounts = accountStatistics.data;
+   const premiumAccountCount = ownerCounts
+      ? ownerCounts.paid + ownerCounts.free_trials + ownerCounts.manual_premium + ownerCounts.unverified
+      : null;
+
    const quickActions = [
       {
          label: 'Subscriptions',
          detail: 'Manage billing and premium access',
-         value: stats?.total_premium_users ?? stats?.active_subscriptions ?? 0,
+         value: premiumAccountCount ?? '—',
          valueLabel: 'premium accounts',
          href: '/subscriptions',
          icon: CreditCard,
@@ -120,7 +127,7 @@ export const Content = () => {
             </span>
          </Flex>
 
-         <OverviewStats dashboardStats={stats} loading={loading} error={error} />
+         <OverviewStats dashboardStats={stats} loading={loading} error={error} premiumAccounts={premiumAccountCount} premiumLoading={accountStatistics.isPending} />
 
          <div className="overview-detail-grid overview-operations-grid">
             <section className="overview-panel overview-quick-panel">

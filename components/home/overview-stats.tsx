@@ -21,10 +21,14 @@ type StatItem = {
 
 export const OverviewStats = ({
    dashboardStats,
+   premiumAccounts,
+   premiumLoading,
    loading,
    error,
 }: {
    dashboardStats: AdminDashboardStats | null;
+   premiumAccounts: number | null;
+   premiumLoading: boolean;
    loading: boolean;
    error: string | null;
 }) => {
@@ -64,12 +68,9 @@ export const OverviewStats = ({
       },
       {
          id: 'premium',
-         label: 'Total Premium Users',
+         label: 'Premium Accounts',
          description: 'Billing owners with premium access',
-         value:
-            dashboardStats?.total_premium_users ??
-            dashboardStats?.active_subscriptions ??
-            0,
+         value: premiumAccounts,
          icon: CircleDollarSign,
          href: '/subscriptions',
          color: '#14b8a6',
@@ -109,7 +110,7 @@ export const OverviewStats = ({
                   icon={item.icon}
                   color={item.color}
                   href={item.href}
-                  loading={item.id === 'feedback' ? feedbackCount.isPending : loading}
+                  loading={item.id === 'feedback' ? feedbackCount.isPending : item.id === 'premium' ? premiumLoading : loading}
                   illustration={
                      item.illustration === 'dollar-sign' ? (
                         <DollarSign aria-hidden="true" />
@@ -118,9 +119,9 @@ export const OverviewStats = ({
                            src={item.illustration}
                            alt={item.illustrationAlt}
                            fill
+                           loading="eager"
                            sizes="(max-width: 720px) 145px, 12vw"
                            style={{ objectFit: 'contain', objectPosition: 'right bottom' }}
-                           loading="lazy"
                         />
                      ) : undefined
                   }

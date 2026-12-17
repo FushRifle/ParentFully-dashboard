@@ -1,5 +1,4 @@
-import { formatSubscriptionStatus } from '@/utils/subscriptionStatus';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FilterSelect } from "@/components/shared/filter-select";
 import NextLink from 'next/link';
 import ChatAvatarWrapper from '@/components/Avatar/ChatAvatarWrapper';
@@ -26,7 +25,6 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { getSubscriptionStatistics } from '@/services/adminService';
 import type { AdminSubscriptionStatistics, PaginationMeta } from '@/types/api';
 import { Box } from '@/components/styles/box';
 import { Flex } from '@/components/styles/flex';
@@ -44,6 +42,10 @@ interface SubscriptionUser {
 
 interface SubscriptionRecord {
    id: number | string;
+   subscriptionId: number | null;
+   accountCategory: CategoryKey;
+   reason: string | null;
+   isDeleted: boolean;
    user: SubscriptionUser | null;
    plan_type: string | null;
    plan_code?: string | null;
@@ -70,7 +72,7 @@ interface SubscriptionRecord {
    };
 }
 
-type CategoryKey = 'paid' | 'manual' | 'trial' | 'free_plan' | 'inactive';
+type CategoryKey = 'paid' | 'manual' | 'trial' | 'free_plan' | 'inactive' | 'unverified';
 type StatusKey =
    | 'active'
    | 'trial'
@@ -127,6 +129,10 @@ const CATEGORY_META: Record<
       icon: UserX,
       color: '#ef4444',
    },
+   unverified: {
+      label: 'Unverified', description: 'Premium access without confirmed billing',
+      icon: ShieldCheck, color: '#ca8a04',
+   },
 };
 
 const normalize = (value: unknown) =>
@@ -157,47 +163,38 @@ const getStatus = (record: SubscriptionRecord): StatusKey => {
    return 'active';
 };
 
-const getRecordStatus = (record: SubscriptionRecord): StatusKey => getStatus({
-   ...record,
-   effective_subscription: undefined,
-   end_date: record.expires_at ?? record.end_date ?? record.trial_ends_at ?? null,
-});
+const API_CATEGORY = {
+   all: 'all', paid: 'paid', manual: 'manual_premium', trial: 'free_trial',
+   free_plan: 'free_plan', inactive: 'inactive', unverified: 'unverified',
+} as const;
 
-const getCategory = (record: SubscriptionRecord): CategoryKey => {
-   const status = getRecordStatus(record);
-   if (status === 'free') return 'free_plan';
-   if (status === 'trial') return 'trial';
-   if (status !== 'active') return 'inactive';
-   const isManual =
-      normalize(record.payment_method) === 'manual_premium_grant' ||
-      normalize(record.gateway) === 'system' ||
-      normalize(record.plan_code ?? record.plan_type) === 'premium_manual_grant';
-   return isManual ? 'manual' : 'paid';
+type AccountRow = {
+   id: number;
+   owner: SubscriptionUser;
+   category: string;
+   account_status_reason: string | null;
+   is_deleted: boolean;
+   subscription: (Pick<SubscriptionRecord, 'plan_type' | 'status' | 'amount' | 'currency' | 'payment_method' | 'auto_renewal'> & {
+      id: number; starts_at: string | null; ends_at: string | null;
+   }) | null;
 };
 
-const canonicalizeByBillingOwner = (rows: SubscriptionRecord[]) => {
-   const recordsByOwner = new Map<string, SubscriptionRecord>();
-   rows.forEach((record) => {
-      const ownerKey = String(
-         record.subscription_owner?.id ?? record.user?.id ?? `subscription:${record.id}`,
-      );
-      const existing = recordsByOwner.get(ownerKey);
-      const isEffectiveRecord =
-         String(record.id) === String(record.effective_subscription?.id ?? '');
-      const existingIsEffective =
-         existing && String(existing.id) === String(existing.effective_subscription?.id ?? '');
-      if (!existing || (isEffectiveRecord && !existingIsEffective))
-         recordsByOwner.set(ownerKey, record);
-   });
-   return Array.from(recordsByOwner.values());
-};
-
-const extractRows = (payload: any): SubscriptionRecord[] => {
-   if (Array.isArray(payload?.data)) return payload.data;
-   if (Array.isArray(payload?.data?.data)) return payload.data.data;
-   if (Array.isArray(payload)) return payload;
-   return [];
-};
+function toRecord(account: AccountRow): SubscriptionRecord {
+   const sub = account.subscription;
+   const category = account.category === 'manual_premium' ? 'manual'
+      : ['free_trials', 'free_trial'].includes(account.category) ? 'trial' : account.category;
+   return {
+      id: account.id, subscriptionId: sub?.id ?? null,
+      accountCategory: Object.prototype.hasOwnProperty.call(CATEGORY_META, category) ? category as CategoryKey : 'unverified',
+      reason: account.account_status_reason, isDeleted: account.is_deleted,
+      user: account.owner, subscription_owner: account.owner,
+      plan_type: sub?.plan_type ?? null, status: sub?.status ?? null,
+      amount: sub?.amount ?? null, currency: sub?.currency,
+      payment_method: sub?.payment_method ?? null, auto_renewal: sub?.auto_renewal ?? false,
+      start_date: sub?.starts_at ?? null, end_date: sub?.ends_at ?? null,
+      cancelled_at: null, created_at: null,
+   };
+}
 
 const formatDate = (value: string | null) =>
    value
@@ -252,8 +249,6 @@ export default function SubscriptionsPage() {
    const [error, setError] = useState<string | null>(null);
    const { search: query, clearSearch } = usePageSearch();
    const [category, setCategory] = useState<'all' | CategoryKey>('all');
-   const [status, setStatus] = useState<'all' | StatusKey>('all');
-   const [renewal, setRenewal] = useState<'all' | 'on' | 'off'>('all');
    const [updatingId, setUpdatingId] = useState<string | number | null>(null);
    const [page, setPage] = useState(1);
    const [manualOpen, setManualOpen] = useState(false);
@@ -262,11 +257,6 @@ export default function SubscriptionsPage() {
    const [manualReason, setManualReason] = useState('');
 
    const queryClient = useQueryClient();
-   const statistics = useQuery<AdminSubscriptionStatistics>({
-      queryKey: ['subscription-statistics'],
-      queryFn: getSubscriptionStatistics,
-   });
-
    useEffect(() => {
       if (!router.isReady) return;
       const requestedCategory =
@@ -279,90 +269,34 @@ export default function SubscriptionsPage() {
    }, [router.isReady, router.query.category]);
 
    const subscriptions = useQuery({
-      queryKey: ['admin-subscriptions', category],
+      queryKey: ['admin-subscriptions', category, query.trim(), page],
       enabled: router.isReady,
       queryFn: async ({ signal }) => {
-         const fetchPage = (page: number) => api.get('/v1/admin/subscriptions', {
-            params: { page, per_page: 100, plan_type: category === 'all' ? undefined : category },
+         const { data } = await api.get<{
+            data: AccountRow[]; meta: PaginationMeta;
+            statistics: AdminSubscriptionStatistics & { unverified: number };
+         }>('/v2/admin/subscription-accounts', {
+            params: { page, per_page: 20, category: API_CATEGORY[category], search: query.trim() || undefined },
             signal,
          });
-         const first = await fetchPage(1);
-         const lastPage = Number(first.data?.meta?.last_page ?? first.data?.data?.last_page ?? first.data?.last_page ?? 1);
-         const remaining = await Promise.all(
-            Array.from({ length: lastPage - 1 }, (_, index) => fetchPage(index + 2)),
-         );
-         const rows = [first, ...remaining].flatMap(response => extractRows(response.data));
-         const uniqueRows = Array.from(new Map(rows.map(record => [String(record.id), record])).values());
-         const statistics = first.data?.statistics ?? first.data?.meta?.statistics;
-         return {
-            records: statistics ? uniqueRows : canonicalizeByBillingOwner(uniqueRows),
-            statistics: statistics as {
-               paid_subscribers: number;
-               manual_premium: number;
-               free_trial: number;
-               free_plan: number;
-               inactive: number;
-            } | undefined,
-         };
+         return { records: data.data.map(toRecord), statistics: data.statistics, meta: data.meta };
       },
    });
-   const records = subscriptions.data?.records;
+   const visibleRecords = subscriptions.data?.records ?? [];
    const listStatistics = subscriptions.data?.statistics;
+   const meta = subscriptions.data?.meta ?? { current_page: page, per_page: 20, total: 0, last_page: 1 };
    const loading = subscriptions.isPending;
-   const loadError = subscriptions.isError ? 'Unable to load subscriptions.' : null;
-
-   const counts: Record<CategoryKey, number> = {
-      paid: listStatistics?.paid_subscribers ?? statistics.data?.paid ?? 0,
-      manual: listStatistics?.manual_premium ?? statistics.data?.manual_premium ?? 0,
-      trial: listStatistics?.free_trial ?? statistics.data?.free_trials ?? 0,
-      free_plan: listStatistics?.free_plan ?? statistics.data?.free_plan ?? 0,
-      inactive: listStatistics?.inactive ?? statistics.data?.inactive ?? 0,
+   const loadError = subscriptions.isError ? 'Unable to load subscription accounts.' : null;
+   const counts = {
+      paid: listStatistics?.paid ?? 0, manual: listStatistics?.manual_premium ?? 0,
+      trial: listStatistics?.free_trials ?? 0, free_plan: listStatistics?.free_plan ?? 0,
+      inactive: listStatistics?.inactive ?? 0, unverified: listStatistics?.unverified ?? 0,
    };
-
-   const filteredRecords = useMemo(() => {
-      const search = query.trim().toLowerCase();
-      return (records ?? []).filter((record) => {
-         const owner = record.subscription_owner ?? record.user;
-         const searchable = [
-            owner?.name,
-            owner?.email,
-            record.effective_subscription?.plan_type,
-            record.plan_type,
-            record.payment_method,
-            record.id,
-         ]
-            .join(' ')
-            .toLowerCase();
-         return (
-            (!search || searchable.includes(search)) &&
-            (category === 'all' || Boolean(listStatistics) || getCategory(record) === category) &&
-            (status === 'all' || getRecordStatus(record) === status) &&
-            (renewal === 'all' || record.auto_renewal === (renewal === 'on'))
-         );
-      });
-   }, [records, query, category, status, renewal, listStatistics]);
-
-   const perPage = 20;
-   const lastPage = Math.max(1, Math.ceil(filteredRecords.length / perPage));
-   const currentPage = Math.min(page, lastPage);
-   const visibleRecords = filteredRecords.slice((currentPage - 1) * perPage, currentPage * perPage);
-   const meta: PaginationMeta = {
-      current_page: currentPage,
-      per_page: perPage,
-      total: filteredRecords.length,
-      last_page: lastPage,
-   };
-
+   useEffect(() => { setPage(1); }, [query, category]);
    useEffect(() => {
-      if (page > lastPage) setPage(lastPage);
-   }, [lastPage, page]);
-
-   useEffect(() => {
-      setPage(1);
-   }, [query, category, status, renewal]);
-
-   const hasFilters =
-      Boolean(query.trim()) || category !== 'all' || status !== 'all' || renewal !== 'all';
+      if (subscriptions.data && page > meta.last_page) setPage(meta.last_page);
+   }, [subscriptions.data, meta.last_page, page]);
+   const hasFilters = Boolean(query.trim()) || category !== 'all';
 
    const view: ViewKey = category === 'manual' ? 'manual' : 'all';
 
@@ -379,16 +313,9 @@ export default function SubscriptionsPage() {
       );
    };
 
-   const selectStatus = (nextStatus: 'all' | StatusKey) => {
-      setStatus(nextStatus);
-      setPage(1);
-   };
-
    const clearFilters = () => {
       clearSearch();
       setCategory('all');
-      setStatus('all');
-      setRenewal('all');
       setPage(1);
       router.replace({ pathname: '/subscriptions', query: {} }, undefined, { shallow: true });
    };
@@ -406,7 +333,8 @@ export default function SubscriptionsPage() {
       const action = currentStatus === 'cancelled' ? 'reactivate' : 'cancel';
       const verb = action === 'cancel' ? 'Cancel' : 'Reactivate';
       const owner = record.subscription_owner ?? record.user;
-      const effectiveId = record.effective_subscription?.id ?? record.id;
+      const effectiveId = record.subscriptionId;
+      if (effectiveId == null) return;
       if (!window.confirm(`${verb} the subscription for ${owner?.name ?? 'this account'}?`))
          return;
       setUpdatingId(record.id);
@@ -457,10 +385,10 @@ export default function SubscriptionsPage() {
                   <Box>
                      <Text className="section-kicker">Subscriptions</Text>
                      <Text h2 css={{ m: 0, mt: '$1', fontSize: '1.4rem' }}>
-                        Subscription records
+                        Subscription accounts
                      </Text>
                      <Text size="$sm" css={{ color: '$accents7', mt: '$1' }}>
-                        {loading ? 'Loading subscriptions…' : `${filteredRecords.length.toLocaleString()} Records`}
+                        {loading ? 'Loading subscriptions…' : `${meta.total.toLocaleString()} accounts`}
                      </Text>
                   </Box>
                </Flex>
@@ -489,19 +417,19 @@ export default function SubscriptionsPage() {
          </Box>
 
          <OverviewCardGrid>
-            {(['paid', 'manual', 'trial', 'free_plan', 'inactive'] as const).map((key) => {
+            {(['paid', 'manual', 'trial', 'free_plan', 'inactive', 'unverified'] as const).map((key) => {
                const cardMeta = CATEGORY_META[key];
                const Icon = cardMeta.icon;
                return (
                   <OverviewCard
                      key={key}
                      label={cardMeta.label}
-                     value={!listStatistics && statistics.isError ? '—' : counts[key].toLocaleString()}
+                     value={!listStatistics && subscriptions.isError ? '—' : counts[key].toLocaleString()}
                      description={cardMeta.description}
                      icon={Icon}
                      color={cardMeta.color}
                      active={category === key}
-                     loading={!listStatistics && statistics.isLoading}
+                     loading={!listStatistics && loading}
                      onClick={() => selectCategory(category === key ? 'all' : key)}
                   />
                );
@@ -526,34 +454,7 @@ export default function SubscriptionsPage() {
                      <option value="trial">Free Trial</option>
                      <option value="free_plan">Free Plan</option>
                      <option value="inactive">Inactive</option>
-                  </FilterSelect>
-               </label>
-               <label>
-                  Status
-                  <FilterSelect
-                     value={status}
-                     onChange={(event) => selectStatus(event.target.value as 'all' | StatusKey)}
-                  >
-                     <option value="all">All statuses</option>
-                     <option value="active">Active premium</option>
-                     <option value="trial">On trial</option>
-                     <option value="free">Free access</option>
-                     <option value="cancelled">Cancelled</option>
-                     <option value="expired">All expired</option>
-                     <option value="billing_issue">Billing issue</option>
-                  </FilterSelect>
-               </label>
-               <label>
-                  Renewal
-                  <FilterSelect
-                     value={renewal}
-                     onChange={(event) =>
-                        setRenewal(event.target.value as 'all' | 'on' | 'off')
-                     }
-                  >
-                     <option value="all">All renewal states</option>
-                     <option value="on">Auto-renew on</option>
-                     <option value="off">Auto-renew off</option>
+                     <option value="unverified">Unverified</option>
                   </FilterSelect>
                </label>
                {hasFilters && (
@@ -561,7 +462,7 @@ export default function SubscriptionsPage() {
                      Clear
                   </button>
                )}
-               <TableExport rows={filteredRecords} filename="subscriptions" title="Subscriptions report" columns={[{ key: 'subscription_owner.name', label: 'Subscriber' }, { key: 'subscription_owner.email', label: 'Email' }, { key: 'plan_type', label: 'Plan' }, { key: 'status', label: 'Status', value: (record) => formatSubscriptionStatus(getRecordStatus(record), record) }, { key: 'amount', label: 'Amount', value: (record) => formatAmount(record.amount, record.currency) }, { key: 'payment_method', label: 'Payment method', value: (record) => formatPaymentMethod(record.payment_method) }, { key: 'auto_renewal', label: 'Auto renewal', value: (record) => record.auto_renewal ? 'On' : 'Off' }, { key: 'start_date', label: 'Started' }, { key: 'end_date', label: 'Ends' }]} />
+               <TableExport rows={visibleRecords} filename={`subscription-accounts-page-${page}`} title="Subscriptions report" columns={[{ key: 'subscription_owner.name', label: 'Subscriber' }, { key: 'subscription_owner.email', label: 'Email' }, { key: 'plan_type', label: 'Plan' }, { key: 'status', label: 'Status', value: (record) => CATEGORY_META[record.accountCategory].label }, { key: 'amount', label: 'Amount', value: (record) => formatAmount(record.amount, record.currency) }, { key: 'payment_method', label: 'Payment method', value: (record) => formatPaymentMethod(record.payment_method) }, { key: 'auto_renewal', label: 'Auto renewal', value: (record) => record.subscriptionId == null ? '—' : record.auto_renewal ? 'On' : 'Off' }, { key: 'start_date', label: 'Started' }, { key: 'end_date', label: 'Ends' }]} />
             </div>
          </Box>
 
@@ -569,7 +470,11 @@ export default function SubscriptionsPage() {
             <Box className="glass-panel">
                <AppLoadingState message="Loading subscriptions…" />
             </Box>
-         ) : filteredRecords.length === 0 ? (
+         ) : subscriptions.isError ? (
+            <Box className="glass-panel admin-empty-state">
+               <Button auto flat size="sm" onPress={() => void subscriptions.refetch()}>Retry</Button>
+            </Box>
+         ) : visibleRecords.length === 0 ? (
             <Box className="glass-panel admin-empty-state">
                <span>
                   <Inbox size={22} />
@@ -605,38 +510,36 @@ export default function SubscriptionsPage() {
                      <Table.Column hideHeader>ACTIONS</Table.Column>
                   </Table.Header>
                   <Table.Body items={visibleRecords}>
-                     {(record: any) => {
-                        const recordCategory = category !== 'all' && listStatistics ? category : getCategory(record);
-                        const recordStatus = getRecordStatus(record);
+                     {(record: SubscriptionRecord) => {
+                        const recordCategory = record.accountCategory;
                         const effectiveStatus = getStatus(record);
                         const actionAvailable =
-                           effectiveStatus === 'active' || effectiveStatus === 'cancelled';
+                           !record.isDeleted && record.subscriptionId !== null && (effectiveStatus === 'active' || effectiveStatus === 'cancelled');
                         const owner = record.subscription_owner ?? record.user;
-                        const effective = record.effective_subscription;
-                        const detailId = effective?.id ?? record.id;
+                        const detailId = record.id;
                         return (
                            <Table.Row key={record.id}>
                               <Table.Cell>
-                                 <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
+                                 <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-cell-link">
                                     <div className="subscription-person">
-                                       <ChatAvatarWrapper profile_image={(owner as any)?.profile_image} contactName={owner?.name || owner?.email} size={36} />
+                                       <ChatAvatarWrapper profile_image={(owner as any)?.profile_image} contactName={owner?.name || owner?.email || undefined} size={36} />
                                        <div>
                                           <strong>{owner?.name || 'Unnamed account'}</strong>
-                                          <small>{owner?.email || 'Account unavailable'}</small>
+                                          <small>{owner?.email || 'Account unavailable'}{record.isDeleted && ' · Deleted'}</small>
                                        </div>
                                     </div>
                                  </NextLink>
                               </Table.Cell>
                               <Table.Cell>
-                                 <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
+                                 <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-cell-link">
                                     <div className={`subscription-access ${recordCategory}`}>
                                        <strong>{CATEGORY_META[recordCategory].label}</strong>
-                                       <small>{formatSubscriptionStatus(recordStatus, record)}</small>
+                                       <small>{record.reason?.replaceAll('_', ' ') || '—'}</small>
                                     </div>
                                  </NextLink>
                               </Table.Cell>
                               <Table.Cell>
-                                 <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
+                                 <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-cell-link">
                                     <span className="subscription-plan">
                                        {record.plan_type ||
                                           'Not specified'}
@@ -644,35 +547,35 @@ export default function SubscriptionsPage() {
                                  </NextLink>
                               </Table.Cell>
                               <Table.Cell>
-                                 <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
+                                 <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-cell-link">
                                     <strong className="subscription-amount">
                                        {formatAmount(record.amount, record.currency)}
                                     </strong>
                                  </NextLink>
                               </Table.Cell>
                               <Table.Cell>
-                                 <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
+                                 <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-cell-link">
                                     <div className="subscription-period">
                                        <strong>{formatDate(record.start_date)}</strong>
                                        <small>
                                           to{' '}
                                           {formatDate(
-                                             effective?.expires_at ?? record.end_date,
+                                             record.end_date,
                                           )}
                                        </small>
                                     </div>
                                  </NextLink>
                               </Table.Cell>
                               <Table.Cell>
-                                 <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
+                                 <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-cell-link">
                                     <span className="subscription-payment">
                                        {formatPaymentMethod(record.payment_method)}
                                     </span>
                                  </NextLink>
                               </Table.Cell>
                               <Table.Cell>
-                                 <NextLink href={`/subscriptions/${detailId}`} className="subscription-cell-link">
-                                    <span
+                                 <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-cell-link">
+                                    {record.subscriptionId == null ? '—' : <span
                                        className={`subscription-renewal ${record.auto_renewal ? 'on' : 'off'
                                           }`}
                                     >
@@ -695,12 +598,12 @@ export default function SubscriptionsPage() {
                                                 : 'Ends at expiry'}
                                           </small>
                                        </span>
-                                    </span>
+                                    </span>}
                                  </NextLink>
                               </Table.Cell>
                               <Table.Cell>
                                  <div className="subscription-actions">
-                                    <NextLink href={`/subscriptions/${detailId}`} className="subscription-view-action" aria-label={`View subscription ${detailId}`}>
+                                    <NextLink href={`/subscriptions/history?ownerId=${detailId}`} className="subscription-view-action" aria-label={`View subscription history for account ${detailId}`}>
                                        <Eye size={14} />
                                     </NextLink>
                                     {actionAvailable ? (

@@ -101,6 +101,9 @@ export interface AdminRecentActivity {
      description: string | null;
      model_type: string | null;
      family_name: string | null;
+     actor_label?: string | null;
+     actor_name?: string | null;
+     actor_role?: string | null;
      created_at: string | null;
 }
 

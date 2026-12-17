@@ -8,6 +8,16 @@ import { eventProperties, formatEventName } from '@/components/platformanalytics
 import { Activity, ArrowLeft, Clock3, MonitorSmartphone } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
+type ProviderEvent = {
+   id?: string | number;
+   event?: string;
+   event_type?: string;
+   timestamp?: string;
+   event_at?: string;
+   properties?: unknown;
+   distinct_id?: string;
+};
+
 function formatRevenueCatDate(key: string, value: unknown): string | undefined {
    if (!/(?:^|_)(?:date|timestamp|at)(?:_ms)?$/i.test(key)) return;
    if (typeof value !== 'string' && typeof value !== 'number') return;
@@ -25,12 +35,20 @@ function formatRevenueCatDate(key: string, value: unknown): string | undefined {
 export default function EventDetail() {
    const router = useRouter();
    const { source, period, page, event, chart, environment, index, expected, name } = router.query;
-   const query = useQuery({ queryKey: ['provider-event-detail', router.asPath], enabled: router.isReady && ['posthog', 'revenuecat'].includes(String(source)), retry: false, queryFn: async () => {
-      const response = await api.get('/v1/admin/analytics/integrations', { params: { source, period, page, per_page: 20, ...(source === 'posthog' ? { event_name: event || undefined } : { chart, environment: environment || undefined, event_type: event || undefined }) } });
-      const payload = response.data.data[String(source)];
-      const rows = source === 'posthog' ? payload.events : payload.webhook_events;
-      const row = rows?.[Number(index)];
-      if (!row || String(row.timestamp ?? row.event_at ?? '') !== String(expected ?? '') || String(row.event ?? row.event_type ?? '') !== String(name ?? '')) throw new Error('This event is no longer on the requested page. Return to the event list and select it again.');
+   const query = useQuery({ queryKey: ['provider-event-detail', router.asPath], enabled: router.isReady && ['posthog', 'revenuecat'].includes(String(source)), retry: false, queryFn: async ({ signal }) => {
+      const response = await api.get('/v1/admin/analytics/integrations', { signal, params: { source, period, page, per_page: 20, ...(source === 'posthog' ? { event_name: event || undefined } : { chart, environment: environment || undefined, event_type: event || undefined }) } });
+      const payload = response.data?.data?.[String(source)];
+      if (!payload || (source === 'posthog' && payload.status !== 'available')) {
+         throw new Error(payload?.error ?? 'The provider did not return event details.');
+      }
+      const rows: ProviderEvent[] = (source === 'posthog' ? payload.events : payload.webhook_events) ?? [];
+      const matchesEvent = (candidate?: ProviderEvent) => Boolean(candidate
+         && String(candidate.timestamp ?? candidate.event_at ?? '') === String(expected ?? '')
+         && String(candidate.event ?? candidate.event_type ?? '') === String(name ?? ''));
+      const indexed = rows[Number(index)];
+      const matches = rows.filter(matchesEvent);
+      const row = matchesEvent(indexed) ? indexed : matches.length === 1 ? matches[0] : undefined;
+      if (!row) throw new Error('This event moved out of the requested page. Return to the event list and select it again.');
       return { ...row, properties: eventProperties(row.properties) };
    } });
    const row = query.data;
@@ -46,7 +64,7 @@ export default function EventDetail() {
    ];
    return <div className="admin-page space-y-5">
       <Link href="/platformanalytics" className="admin-back-link"><ArrowLeft size={15} /> Back to Platform Analytics</Link>
-      {query.isPending ? <AppLoadingState message="Loading event details…" /> : query.isError ? <section role="alert" className="glass-panel space-y-3 p-6"><h1 className="font-semibold">Event unavailable</h1><p className="text-sm text-muted-foreground">{query.error.message}</p><Button variant="outline" onClick={() => void query.refetch()}>Try again</Button></section> : <>
+      {query.isPending ? <AppLoadingState message="Loading event details…" /> : query.isError || !row ? <section role="alert" className="glass-panel space-y-3 p-6"><h1 className="font-semibold">Event unavailable</h1><p className="text-sm text-muted-foreground">{query.error?.message ?? 'The event details could not be loaded.'}</p><Button variant="outline" onClick={() => void query.refetch()}>Try again</Button></section> : <>
          <header className="glass-panel p-5 sm:p-6"><div className="flex items-start gap-4"><span className="rounded-xl bg-primary/10 p-3 text-primary"><Activity size={22} /></span><div className="min-w-0"><p className="section-kicker">{source === 'posthog' ? 'PostHog' : 'RevenueCat'} · Event details</p><h1 className="mt-2 break-words text-xl font-semibold">{formatEventName(row.event ?? row.event_type)}</h1><p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Clock3 size={14} />{timestamp}</p></div></div></header>
          <div className="grid items-start gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
             <aside className="glass-panel space-y-5 p-5"><div><h2 className="mb-4 text-sm font-semibold">Person</h2><EventPerson event={row} /></div><div className="border-t border-border pt-4"><p className="text-xs text-muted-foreground">Original event name</p><code className="mt-2 block break-all text-xs">{row.event ?? row.event_type}</code></div>{row.id && <div><p className="text-xs text-muted-foreground">Event ID</p><p className="mt-1 break-all text-xs">{row.id}</p></div>}</aside>

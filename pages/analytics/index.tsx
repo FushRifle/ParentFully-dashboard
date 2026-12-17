@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ChatAvatarWrapper from '@/components/Avatar/ChatAvatarWrapper';
 import {
    Activity,
@@ -18,6 +18,11 @@ import {
    TableRow,
 } from '@/components/ui/table';
 import { api } from '@/lib';
+import { useQuery } from '@tanstack/react-query';
+import { useUserStats } from '@/hooks/user/useUserStats';
+import { SegmentedTabs } from '@/components/shared/segmented-tabs';
+import type { UserSession } from '@/services/sessionService';
+import type { AdminRecentActivity, PaginationMeta } from '@/types/api';
 import { usePageSearch } from '@/lib/context/searchContext';
 import { OverviewCard, OverviewCardGrid } from '@/components/shared/overview-card';
 import { TableExport } from '@/components/shared/table-export';
@@ -39,7 +44,23 @@ const PieChartComponent = dynamic(
    { ssr: false },
 );
 
+type AnalyticsSession = UserSession & {
+   user_name?: string;
+   user_email?: string;
+   user_profile_image?: string;
+   profile_image?: string;
+};
+
+const activityColumns = [
+   { key: 'family', label: 'Family and role' },
+   { key: 'actor', label: 'Actor' },
+   { key: 'action', label: 'Action' },
+   { key: 'details', label: 'Details' },
+   { key: 'date', label: 'Recorded' },
+] as const;
+
 type ActivityData = {
+   recent_activity?: AdminRecentActivity[];
    total_sessions: number;
    unique_users: number;
    avg_duration_seconds: number;
@@ -79,58 +100,55 @@ export default function AnalyticsPage() {
    const { search } = usePageSearch();
    const [period, setPeriod] = useState('30d');
    const [platform, setPlatform] = useState('all');
-   const [activity, setActivity] = useState<ActivityData | null>(null);
-   const [demographics, setDemographics] = useState<DemographicsData | null>(null);
-   const [sessions, setSessions] = useState<any[]>([]);
-   const [loading, setLoading] = useState(true);
-   const [error, setError] = useState<string | null>(null);
+   const [view, setView] = useState<'activity' | 'sessions'>('activity');
    const [sessionPage, setSessionPage] = useState(1);
-   const [sessionMeta, setSessionMeta] = useState({
-      current_page: 1,
-      last_page: 1,
-      total: 0,
+   const familyView = view === 'activity';
+   const dashboard = useUserStats();
+   const params = { period, ...(platform !== 'all' ? { platform } : {}) };
+   const activityQuery = useQuery({
+      queryKey: ['internal-analytics', 'activity', params],
+      queryFn: async ({ signal }) =>
+         (await api.get<{ data: ActivityData }>('/v1/admin/analytics/activity', { params, signal })).data.data,
    });
-
-   const load = useCallback(async () => {
-      setLoading(true);
-      setError(null);
-      try {
-         const [activityResponse, demographicsResponse, sessionsResponse] = await Promise.all([
-            api.get('/v1/admin/analytics/activity', {
-               params: { period, ...(platform !== 'all' ? { platform } : {}) },
-            }),
-            api.get('/v1/admin/analytics/demographics', {
-               params: { period, ...(platform !== 'all' ? { platform } : {}) },
-            }),
-            api.get('/v1/admin/analytics/sessions', {
-               params: {
-                  period,
-                  page: sessionPage,
-                  per_page: 20,
-                  ...(platform !== 'all' ? { platform } : {}),
-               },
-            }),
-         ]);
-         setActivity(activityResponse.data.data);
-         setDemographics(demographicsResponse.data.data);
-         setSessions(sessionsResponse.data.data?.data ?? []);
-         setSessionMeta({
-            current_page: sessionsResponse.data.data?.current_page ?? sessionPage,
-            last_page: sessionsResponse.data.data?.last_page ?? 1,
-            total: sessionsResponse.data.data?.total ?? 0,
-         });
-      } catch (err: any) {
-         setError(
-            err?.response?.data?.message ?? err?.message ?? 'Unable to load analytics.',
-         );
-      } finally {
-         setLoading(false);
-      }
-   }, [period, platform, sessionPage]);
-
-   useEffect(() => {
-      load();
-   }, [load]);
+   const demographicsQuery = useQuery({
+      queryKey: ['internal-analytics', 'demographics', params],
+      queryFn: async ({ signal }) =>
+         (await api.get<{ data: DemographicsData }>('/v1/admin/analytics/demographics', { params, signal })).data.data,
+   });
+   const sessionsQuery = useQuery({
+      queryKey: ['internal-analytics', 'sessions', params, sessionPage],
+      enabled: !familyView,
+      queryFn: async ({ signal }) =>
+         (await api.get<{ data: PaginationMeta & { data: AnalyticsSession[] } }>('/v1/admin/analytics/sessions', {
+            params: { ...params, page: sessionPage, per_page: 20 },
+            signal,
+         })).data.data,
+   });
+   const activity = activityQuery.data;
+   const demographics = demographicsQuery.data;
+   const loading = activityQuery.isPending || demographicsQuery.isPending;
+   const error = activityQuery.error?.message ?? demographicsQuery.error?.message;
+   const sessions = sessionsQuery.data?.data ?? [];
+   const sessionMeta = sessionsQuery.data;
+   const recentActivity = activity?.recent_activity ?? dashboard.stats?.recent_activity;
+   const tableLoading = familyView ? !recentActivity && dashboard.loading : sessionsQuery.isPending;
+   const tableError = familyView ? (!recentActivity && dashboard.error) : sessionsQuery.error?.message;
+   const visibleActivity = useMemo(() => {
+      const query = search.trim().toLowerCase();
+      return (recentActivity ?? []).map(event => ({
+         id: event.id,
+         family: event.actor_label || [event.family_name, event.actor_role].filter(Boolean).join(' · ') || '—',
+         actor: event.actor_name || event.actor_role || 'Actor not recorded',
+         action: event.action.replace(/_/g, ' '),
+         details: event.description || event.model_type || '—',
+         date: event.created_at ? new Date(event.created_at).toLocaleString() : '—',
+         timestamp: event.created_at,
+      })).filter(event => {
+         if (period !== 'all' && event.timestamp && Date.parse(event.timestamp) < Date.now() - parseInt(period, 10) * 86400000) return false;
+         return [event.family, event.actor, event.action, event.details, event.date]
+            .some(value => value.toLowerCase().includes(query));
+      });
+   }, [recentActivity, period, search]);
 
    useEffect(() => {
       setSessionPage(1);
@@ -366,54 +384,72 @@ export default function AnalyticsPage() {
             <div className="analytics-session-header">
                <PanelTitle
                   icon={<Clock3 size={17} />}
-                  title="Individual sessions"
-                  subtitle={`${sessionMeta.total.toLocaleString()} sessions`}
+                  title={familyView ? 'Recent family activity' : 'Individual sessions'}
+                  subtitle={familyView ? `${visibleActivity.length} recent actions across all platforms` : `${sessionMeta?.total.toLocaleString() ?? '—'} sessions`}
                />
                <div className="flex flex-wrap items-center gap-3">
-                  <select
-                     value={platform}
-                     onChange={(event) => setPlatform(event.target.value)}
-                     aria-label="Filter sessions by platform"
-                     className="rounded-md border bg-background px-3 py-2 text-sm"
-                  >
-                     <option value="all">All platforms</option>
-                     <option value="ios">iOS only</option>
-                     <option value="android">Android only</option>
-                  </select>
-                  <TableExport
-                     rows={visibleSessions}
-                     filename="analytics-sessions"
-                     title="Analytics sessions"
-                     columns={[
-                        { key: 'user_name', label: 'User' },
-                        { key: 'user_email', label: 'Email' },
-                        { key: 'platform', label: 'Platform' },
-                        { key: 'device_model', label: 'Device' },
-                        { key: 'app_version', label: 'Version' },
-                        {
-                           key: 'last_screen',
-                           label: 'Last screen',
-                           value: (session) => formatScreenName(session.last_screen),
-                        },
-                        {
-                           key: 'duration_seconds',
-                           label: 'Duration',
-                           value: (session) => formatDuration(session.duration_seconds),
-                        },
-                        { key: 'opened_at', label: 'Opened' },
-                     ]}
+                  <SegmentedTabs
+                     ariaLabel="Activity table view"
+                     value={view}
+                     onChange={value => setView(value === 'activity' ? 'activity' : 'sessions')}
+                     tabs={[{ value: 'activity', label: 'Family activity' }, { value: 'sessions', label: 'Sessions' }]}
                   />
+                  {familyView ? (
+                     <TableExport rows={visibleActivity} filename="family-activity" title="Family activity" columns={[...activityColumns]} />
+                  ) : <>
+                     <select
+                        value={platform}
+                        onChange={(event) => setPlatform(event.target.value)}
+                        aria-label="Filter sessions by platform"
+                        className="rounded-md border bg-background px-3 py-2 text-sm"
+                     >
+                        <option value="all">All platforms</option>
+                        <option value="ios">iOS only</option>
+                        <option value="android">Android only</option>
+                     </select>
+                     <TableExport
+                        rows={visibleSessions}
+                        filename="analytics-sessions"
+                        title="Analytics sessions"
+                        columns={[
+                           { key: 'user_name', label: 'User' },
+                           { key: 'user_email', label: 'Email' },
+                           { key: 'platform', label: 'Platform' },
+                           { key: 'device_model', label: 'Device' },
+                           { key: 'app_version', label: 'Version' },
+                           {
+                              key: 'last_screen',
+                              label: 'Last screen',
+                              value: (session) => formatScreenName(session.last_screen),
+                           },
+                           {
+                              key: 'duration_seconds',
+                              label: 'Duration',
+                              value: (session) => formatDuration(session.duration_seconds),
+                           },
+                           { key: 'opened_at', label: 'Opened' },
+                        ]}
+                     />
+                  </>}
                </div>
             </div>
 
-            {loading ? (
+            {tableLoading ? (
                <PanelLoading />
-            ) : visibleSessions.length ? (
+            ) : tableError ? (
+               <div role="alert" className="analytics-error">
+                  {tableError}
+                  <button type="button" className="ml-3 underline" onClick={() => void (familyView ? dashboard.refresh() : sessionsQuery.refetch())}>Retry</button>
+               </div>
+            ) : (familyView ? visibleActivity.length : visibleSessions.length) ? (
                <>
                   <div className="analytics-table-wrap">
                      <Table>
                         <TableHeader>
                            <TableRow>
+                              {familyView ? activityColumns.map(column => (
+                                 <TableHead key={column.key}>{column.label.toUpperCase()}</TableHead>
+                              )) : <>
                               <TableHead>USER</TableHead>
                               <TableHead>PLATFORM</TableHead>
                               <TableHead>DEVICE</TableHead>
@@ -421,10 +457,17 @@ export default function AnalyticsPage() {
                               <TableHead>LAST SCREEN</TableHead>
                               <TableHead>DURATION</TableHead>
                               <TableHead>OPENED</TableHead>
+                              </>}
                            </TableRow>
                         </TableHeader>
                         <TableBody>
-                           {visibleSessions.map((session) => (
+                           {familyView ? visibleActivity.map(event => (
+                              <TableRow key={event.id}>
+                                 {activityColumns.map(column => (
+                                    <TableCell key={column.key}>{event[column.key]}</TableCell>
+                                 ))}
+                              </TableRow>
+                           )) : visibleSessions.map((session) => (
                               <TableRow key={session.id}>
                                  <TableCell>
                                     <div className="flex items-center gap-3">
@@ -467,7 +510,7 @@ export default function AnalyticsPage() {
                      </Table>
                   </div>
 
-                  {sessionMeta.last_page > 1 && (
+                  {!familyView && sessionMeta && sessionMeta.last_page > 1 && (
                      <nav className="admin-pagination" aria-label="Session pages">
                         <button
                            disabled={sessionPage <= 1 || loading}
@@ -492,7 +535,9 @@ export default function AnalyticsPage() {
             ) : (
                <Empty
                   text={
-                     search
+                     familyView
+                        ? 'No recent family actions match these filters.'
+                        : search
                         ? 'No sessions match this search.'
                         : 'No sessions recorded for these filters.'
                   }

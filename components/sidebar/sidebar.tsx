@@ -13,6 +13,7 @@ import {
    Settings,
    ShieldCheck,
    Target,
+   Utensils,
    UserCircle,
    UsersRound,
    CalendarCheck,
@@ -42,6 +43,7 @@ const navSections = [
       items: [
          { title: 'Goal Categories', href: '/goal-categories', icon: Target },
          { title: 'Routines & Tasks', href: '/routines', icon: CalendarCheck },
+         { title: 'Food Menu', href: '/food-menu', icon: Utensils },
          { title: 'Discipline Plans', href: '/discipline-plans', icon: ClipboardList },
       ],
    },

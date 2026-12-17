@@ -136,6 +136,9 @@ export const getDashboardStats = async (): Promise<AdminDashboardStats> => {
                          description: activity.description ?? null,
                          model_type: activity.model_type ?? null,
                          family_name: activity.family_name ?? null,
+                         actor_label: activity.actor_label ?? null,
+                         actor_name: activity.actor_name ?? null,
+                         actor_role: activity.actor_role ?? null,
                          created_at: activity.created_at ?? null,
                     }))
                : [],
