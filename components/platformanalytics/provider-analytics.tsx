@@ -8,26 +8,15 @@ import { usePageSearch } from '@/lib/context/searchContext';
 import { Button } from '@/components/ui/button';
 import { AppLoadingState } from '@/components/shared/app-loading-state';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import Link from 'next/link';
-import { EventPerson } from './event-person';
+import { PostHogTable, type PostHogEvent } from './posthog-table';
 import { eventProperties, formatEventName } from './event-fields';
 import { chartNames, ProviderDataTable } from './provider-data-table';
 
 type Provider = 'posthog' | 'revenuecat';
-type Event = {
-  id?: number;
-  event?: string;
-  event_type?: string;
-  timestamp?: string;
-  event_at?: string;
-  properties?: Record<string, unknown>;
-  product_id?: string;
-  environment?: string;
-};
 type Data = {
   status: string;
-  events?: Event[];
-  webhook_events?: Event[];
+  events?: PostHogEvent[];
+  webhook_events?: PostHogEvent[];
   pagination?: { has_more?: boolean; last_page?: number; total?: number };
   metrics?: {
     overview?: unknown;
@@ -298,66 +287,11 @@ export function ProviderAnalytics({ source }: { source: Provider }) {
               )}
               {source === 'posthog' && (
                 <>
-                  <div className="overflow-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead>
-                        <tr>
-                          {['Event', 'Person', 'URL / Screen', 'Library', 'Time'].map((label) => (
-                            <th key={label}>{label}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleRows.map(({ row, index }) => (
-                          <tr key={`${row.id ?? index}-${row.timestamp ?? row.event_at}`}>
-                            <td>
-                              <Link
-                                className="text-primary hover:underline"
-                                href={{
-                                  pathname: '/platformanalytics/event',
-                                  query: {
-                                    source,
-                                    period: previous?.period ?? period,
-                                    page: previous?.page ?? page,
-                                    event: previous?.event ?? event,
-                                    chart,
-                                    environment,
-                                    index,
-                                    expected: row.timestamp ?? row.event_at ?? '',
-                                    name: row.event ?? row.event_type ?? '',
-                                  },
-                                }}
-                              >
-                                {formatEventName(row.event ?? row.event_type)}
-                              </Link>
-                            </td>
-                            <td>
-                              <EventPerson event={row} />
-                            </td>
-                            <td className="max-w-[220px] break-words">
-                              {String(
-                                row.properties?.$current_url ??
-                                row.properties?.$screen_name ??
-                                row.properties?.screen_name ??
-                                '—'
-                              )}
-                            </td>
-                            <td>{String(row.properties?.$lib ?? row.properties?.library ?? '—')}</td>
-                            <td>
-                              {row.timestamp || row.event_at
-                                ? new Date((row.timestamp ?? row.event_at)!).toLocaleString()
-                                : '—'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {!visibleRows.length && (
-                      <p className="py-10 text-center text-sm text-muted-foreground">
-                        No events match these filters.
-                      </p>
-                    )}
-                  </div>
+                  <PostHogTable
+                    rows={visibleRows.map(item => ({ ...item, page: previous?.page ?? page }))}
+                    period={previous?.period ?? period}
+                    event={previous?.event ?? event}
+                  />
                   <nav aria-label="Provider event pages" className="admin-pagination">
                     <button disabled={!!previous || page === 1 || query.isFetching} onClick={() => setPage((p) => p - 1)}>
                       Previous

@@ -1,5 +1,6 @@
 import React from 'react';
-import ChatAvatarWrapper from '@/components/Avatar/ChatAvatarWrapper';
+import { PostHogTable } from '../platformanalytics/posthog-table';
+import { accountIdForEvent, formatEventName } from '../platformanalytics/event-fields';
 import Image from 'next/image';
 import NextLink from 'next/link';
 import { useQuery } from '@tanstack/react-query';
@@ -178,7 +179,7 @@ export const Content = () => {
                </div>
             </section>
 
-            <section className="overview-panel overview-sessions-panel">
+            <section className="overview-panel overview-sessions-panel platform-provider-results">
                <header className="overview-panel-header">
                   <div className="overview-panel-heading">
                      <span className="overview-panel-icon green">
@@ -189,7 +190,19 @@ export const Content = () => {
                         <p>PostHog · Latest activity in the last 30 days</p>
                      </div>
                   </div>
-                  <Flex align="center" css={{ gap: '$3' }}>{overview.data?.sessions?.length ? <TableExport rows={overview.data.sessions} filename="recent-app-sessions" title="Recent app sessions" columns={[{ key: 'user_name', label: 'User' }, { key: 'user_email', label: 'Email' }, { key: 'platform', label: 'Platform' }, { key: 'last_screen', label: 'Last screen', value: (session) => formatScreenName(session.last_screen) }, { key: 'duration_seconds', label: 'Observed duration', value: (session) => formatDuration(session.duration_seconds) }, { key: 'opened_at', label: 'First seen' }]} /> : null}<NextLink href="/platformanalytics" className="overview-panel-link">View analytics <ArrowRight size={14} /></NextLink></Flex>
+                  <Flex align="center" css={{ gap: '$3' }}>
+                     {!!overview.data?.sessions.length && (
+                        <TableExport rows={overview.data.sessions.map(item => item.row)}
+                           filename="recent-app-sessions" title="Recent app sessions" columns={[
+                              { key: 'event', label: 'Event', value: row => formatEventName(row.event ?? row.event_type) },
+                              { key: 'distinct_id', label: 'Account ID', value: accountIdForEvent },
+                              { key: 'screen', label: 'URL / Screen', value: row => row.properties?.$current_url ?? row.properties?.$screen_name ?? row.properties?.screen_name },
+                              { key: 'library', label: 'Library', value: row => row.properties?.$lib ?? row.properties?.library },
+                              { key: 'timestamp', label: 'Time', value: row => row.timestamp ?? row.event_at },
+                           ]} />
+                     )}
+                     <NextLink href="/platformanalytics" className="overview-panel-link">View analytics <ArrowRight size={14} /></NextLink>
+                  </Flex>
                </header>
                {overview.isLoading ? (
                   <PanelSkeleton />
@@ -199,47 +212,7 @@ export const Content = () => {
                      text="Sessions are temporarily unavailable."
                   />
                ) : overview.data?.sessions.length ? (
-                  <div className="overview-session-table-wrap">
-                     <table className="overview-session-table">
-                        <thead>
-                           <tr>
-                              <th>User</th>
-                              <th>Platform</th>
-                              <th>Device</th>
-                              <th>Version</th>
-                              <th>Last screen</th>
-                              <th>Observed duration</th>
-                              <th>First seen</th>
-                           </tr>
-                        </thead>
-                        <tbody>
-                           {overview.data.sessions.map((session) => (
-                              <tr key={session.id}>
-                                 <td>
-                                    <div className="flex items-center gap-3">
-                                    <ChatAvatarWrapper contactName={session.user_name ?? session.user_email} size={36} />
-                                    <div>
-                                    <strong>
-                                       {session.user_name || 'Anonymous'}
-                                    </strong>
-                                    <small>
-                                       {session.user_email || 'Email unavailable'}
-                                    </small>
-                                    </div></div>
-                                 </td>
-                                 <td>
-                                    <span>{session.platform || '—'}</span>
-                                 </td>
-                                 <td>{session.device_model || '—'}</td>
-                                 <td>{session.app_version || '—'}</td>
-                                 <td>{formatScreenName(session.last_screen)}</td>
-                                 <td>{formatDuration(session.duration_seconds)}</td>
-                                 <td>{formatSessionDate(session.opened_at)}</td>
-                              </tr>
-                           ))}
-                        </tbody>
-                     </table>
-                  </div>
+                  <PostHogTable rows={overview.data.sessions} period="30d" />
                ) : (
                   <EmptyState
                      icon={<Clock3 size={18} />}
@@ -251,31 +224,6 @@ export const Content = () => {
       </Box>
    );
 };
-
-const formatDuration = (seconds: number | null) => {
-   const total = Number(seconds);
-   if (seconds == null || !Number.isFinite(total)) return '—';
-   if (total < 60) return `${Math.max(0, Math.round(total))}s`;
-   const minutes = Math.floor(total / 60);
-   const remainder = Math.round(total % 60);
-   return remainder ? `${minutes}m ${remainder}s` : `${minutes}m`;
-};
-
-const formatSessionDate = (value: string | null) => {
-   if (!value) return '—';
-   const date = new Date(value);
-   return Number.isNaN(date.getTime())
-      ? '—'
-      : date.toLocaleString([], {
-         month: 'short',
-         day: 'numeric',
-         hour: 'numeric',
-         minute: '2-digit',
-      });
-};
-
-const formatScreenName = (value?: string | null) =>
-   value?.trim() === '/' ? 'Homescreen' : value || '—';
 
 const TextLabel = ({ children }: { children: React.ReactNode }) => (
    <span className="overview-kicker">{children}</span>

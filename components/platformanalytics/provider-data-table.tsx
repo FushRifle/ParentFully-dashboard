@@ -81,7 +81,7 @@ function overview(data: Fields) {
       return [
          {
             name: label(name),
-            description,
+            description: id === 'active_subscriptions' || label(name).toLowerCase() === 'active subscriptions' ? '' : description,
             value: formatted(value, unit, text(item.currency ?? data.currency), text(item.scale)),
          },
       ];
@@ -171,7 +171,7 @@ export function ProviderDataTable({ value, chart }: { value: unknown; chart?: st
    const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' });
    return (
       <div className="space-y-3">
-         {text(data.description) && <p className="text-sm text-muted-foreground">{text(data.description)}</p>}
+         {chart !== 'actives' && text(data.description) && <p className="text-sm text-muted-foreground">{text(data.description)}</p>}
          <div className="max-h-96 overflow-auto rounded-xl border border-border">
             <table className="w-full text-left text-sm">
                <thead className="sticky top-0 bg-background">
