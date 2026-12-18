@@ -1,3 +1,4 @@
+import { count } from './metrics';
 import React from 'react';
 import Image from 'next/image';
 import { useQuery } from '@tanstack/react-query';
@@ -105,7 +106,7 @@ export const OverviewStats = ({
                <OverviewCard
                   key={item.id}
                   label={item.label}
-                  value={item.value?.toLocaleString() ?? '—'}
+                  value={count(item.value).toLocaleString()}
                   description={item.description}
                   icon={item.icon}
                   color={item.color}

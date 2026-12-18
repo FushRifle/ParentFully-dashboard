@@ -20,77 +20,64 @@ import { OverviewStats } from './overview-stats';
 import { getSubscriptionStatistics } from '@/services/adminService';
 import { useUserStats } from '../../hooks/user/useUserStats';
 
-type OverviewSession = {
-   device_model?: string | null;
-   app_version?: string | null;
-   user?: { name?: string; profile_image?: string | null };
-   user_profile_image?: string | null;
-   profile_image?: string | null;
-   id: number;
-   user_name: string | null;
-   user_email: string | null;
-   platform: string | null;
-   last_screen: string | null;
-   duration_seconds: number | null;
-   opened_at: string | null;
-};
-
-type OverviewData = {
-   sessions: OverviewSession[];
-   totalSessions: number;
-   affiliatesTotal: number;
-};
-
-const loadOverviewData = async (): Promise<OverviewData> => {
-   const [sessionsResponse, affiliatesResponse] = await Promise.all([
-      api.get('/v1/admin/analytics/sessions', {
-         params: { period: '30d', page: 1, per_page: 7 },
-      }),
-      api.get('/v1/admin/affiliate-partners', { params: { page: 1, per_page: 1 } }),
-   ]);
-   return {
-      sessions: sessionsResponse.data?.data?.data ?? [],
-      totalSessions: Number(sessionsResponse.data?.data?.total ?? 0),
-      affiliatesTotal: Number(affiliatesResponse.data?.data?.total ?? 0),
-   };
-};
+import { count, recentSessions } from './metrics';
+import { useAuth } from '@/lib/context/authContext';
 
 export const Content = () => {
    const { stats, loading, error } = useUserStats();
-   const overview = useQuery<OverviewData>({
-      queryKey: ['overview-sessions-and-feedback'],
-      queryFn: loadOverviewData,
+   const { user } = useAuth();
+   const overview = useQuery({
+      queryKey: ['overview', 'posthog-sessions', user?.id],
+      enabled: !!user,
+      staleTime: 60_000,
       retry: 1,
+      queryFn: async ({ signal }) => {
+         const events: Parameters<typeof recentSessions>[0] = [];
+         for (let page = 1; page <= 3; page++) {
+            const response = await api.get('/v1/admin/analytics/integrations', {
+               params: { source: 'posthog', period: '30d', page, per_page: 100 }, signal,
+            });
+            const source = response.data?.data?.posthog;
+            if (source?.status !== 'available' || !Array.isArray(source.events)) throw new Error('PostHog unavailable');
+            events.push(...source.events);
+            if (!source.pagination?.has_more || recentSessions(events).length >= 7) break;
+         }
+         return { sessions: recentSessions(events) };
+      },
+   });
+   const affiliates = useQuery({
+      queryKey: ['overview', 'affiliates', user?.id],
+      enabled: !!user,
+      queryFn: async ({ signal }) => count((await api.get('/v1/admin/affiliate-partners', {
+         params: { page: 1, per_page: 1 }, signal,
+      })).data?.data?.total),
    });
 
    const accountStatistics = useQuery({ queryKey: ['subscription-statistics'], queryFn: getSubscriptionStatistics });
    const ownerCounts = accountStatistics.data;
-   const premiumAccountCount = ownerCounts
-      ? ownerCounts.paid + ownerCounts.free_trials + ownerCounts.manual_premium + ownerCounts.unverified
-      : null;
+   const premiumAccountCount = count(ownerCounts?.paid) + count(ownerCounts?.free_trials)
+      + count(ownerCounts?.manual_premium) + count(ownerCounts?.unverified);
 
    const quickActions = [
       {
          label: 'Subscriptions',
          detail: 'Manage billing and premium access',
-         value: premiumAccountCount ?? '—',
+         value: premiumAccountCount,
          valueLabel: 'premium accounts',
          href: '/subscriptions',
          icon: CreditCard,
          illustration: '',
          color: '#0ea5e9',
-         remote: false,
       },
       {
          label: 'Affiliates',
          detail: 'Manage partners and commissions',
-         value: overview.data?.affiliatesTotal ?? 0,
+         value: affiliates.data ?? 0,
          valueLabel: 'partners',
          href: '/affiliates',
          icon: Handshake,
          illustration: '/illustrations/overview/goals.svg',
          color: '#f97316',
-         remote: true,
       },
       {
          label: 'Support',
@@ -101,7 +88,6 @@ export const Content = () => {
          icon: LifeBuoy,
          illustration: '/illustrations/overview/discipline.svg',
          color: '#8b5cf6',
-         remote: false,
       },
    ];
 
@@ -160,9 +146,7 @@ export const Content = () => {
                                  </span>
                                  <h3>{action.label}</h3>
                                  <strong>
-                                    {action.remote && overview.isLoading
-                                       ? '—'
-                                       : action.value.toLocaleString()}
+                                    {count(action.value).toLocaleString()}
                                  </strong>
                                  <small>{action.valueLabel}</small>
                                  <p>{action.detail}</p>
@@ -202,10 +186,10 @@ export const Content = () => {
                      </span>
                      <div>
                         <h2>Recent app sessions</h2>
-                        <p>Latest sessions recorded by analytics</p>
+                        <p>PostHog · Latest activity in the last 30 days</p>
                      </div>
                   </div>
-                  <Flex align="center" css={{ gap: '$3' }}>{overview.data?.sessions?.length ? <TableExport rows={overview.data.sessions} filename="recent-app-sessions" title="Recent app sessions" columns={[{ key: 'user_name', label: 'User' }, { key: 'user_email', label: 'Email' }, { key: 'platform', label: 'Platform' }, { key: 'last_screen', label: 'Last screen', value: (session) => formatScreenName(session.last_screen) }, { key: 'duration_seconds', label: 'Duration', value: (session) => formatDuration(session.duration_seconds) }, { key: 'opened_at', label: 'Opened' }]} /> : null}<NextLink href="/analytics" className="overview-panel-link">View analytics <ArrowRight size={14} /></NextLink></Flex>
+                  <Flex align="center" css={{ gap: '$3' }}>{overview.data?.sessions?.length ? <TableExport rows={overview.data.sessions} filename="recent-app-sessions" title="Recent app sessions" columns={[{ key: 'user_name', label: 'User' }, { key: 'user_email', label: 'Email' }, { key: 'platform', label: 'Platform' }, { key: 'last_screen', label: 'Last screen', value: (session) => formatScreenName(session.last_screen) }, { key: 'duration_seconds', label: 'Observed duration', value: (session) => formatDuration(session.duration_seconds) }, { key: 'opened_at', label: 'First seen' }]} /> : null}<NextLink href="/platformanalytics" className="overview-panel-link">View analytics <ArrowRight size={14} /></NextLink></Flex>
                </header>
                {overview.isLoading ? (
                   <PanelSkeleton />
@@ -224,8 +208,8 @@ export const Content = () => {
                               <th>Device</th>
                               <th>Version</th>
                               <th>Last screen</th>
-                              <th>Duration</th>
-                              <th>Opened</th>
+                              <th>Observed duration</th>
+                              <th>First seen</th>
                            </tr>
                         </thead>
                         <tbody>
@@ -233,10 +217,10 @@ export const Content = () => {
                               <tr key={session.id}>
                                  <td>
                                     <div className="flex items-center gap-3">
-                                    <ChatAvatarWrapper profile_image={session.user?.profile_image ?? session.user_profile_image ?? session.profile_image} contactName={session.user_name ?? session.user?.name} size={36} />
+                                    <ChatAvatarWrapper contactName={session.user_name ?? session.user_email} size={36} />
                                     <div>
                                     <strong>
-                                       {session.user_name || 'Unknown user'}
+                                       {session.user_name || 'Anonymous'}
                                     </strong>
                                     <small>
                                        {session.user_email || 'Email unavailable'}
@@ -259,7 +243,7 @@ export const Content = () => {
                ) : (
                   <EmptyState
                      icon={<Clock3 size={18} />}
-                     text="No sessions recorded in the last 30 days."
+                     text="No session IDs found in recent PostHog events."
                   />
                )}
             </section>
@@ -270,7 +254,7 @@ export const Content = () => {
 
 const formatDuration = (seconds: number | null) => {
    const total = Number(seconds);
-   if (!Number.isFinite(total)) return '—';
+   if (seconds == null || !Number.isFinite(total)) return '—';
    if (total < 60) return `${Math.max(0, Math.round(total))}s`;
    const minutes = Math.floor(total / 60);
    const remainder = Math.round(total % 60);
@@ -290,7 +274,7 @@ const formatSessionDate = (value: string | null) => {
       });
 };
 
-const formatScreenName = (value: string | null) =>
+const formatScreenName = (value?: string | null) =>
    value?.trim() === '/' ? 'Homescreen' : value || '—';
 
 const TextLabel = ({ children }: { children: React.ReactNode }) => (

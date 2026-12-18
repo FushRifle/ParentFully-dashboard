@@ -25,12 +25,12 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AdminSubscriptionStatistics, PaginationMeta } from '@/types/api';
+import { subscriptionAccounts } from '@/services/subscriptionAccounts';
 import { Box } from '@/components/styles/box';
 import { Flex } from '@/components/styles/flex';
 import { usePageSearch } from '@/lib/context/searchContext';
 import { OverviewCard, OverviewCardGrid } from '@/components/shared/overview-card';
-import { SegmentedTabs } from '@/components/shared/segmented-tabs';
+import { getSubscriptionStatistics } from '@/services/adminService';
 import { TableExport } from '@/components/shared/table-export';
 import { AppLoadingState } from '@/components/shared/app-loading-state';
 
@@ -80,28 +80,13 @@ type StatusKey =
    | 'cancelled'
    | 'expired'
    | 'billing_issue';
-type ViewKey = 'all' | 'manual';
-
-const VIEW_TABS: Array<{ value: ViewKey; label: React.ReactNode }> = [
-   { value: 'all', label: 'All subscriptions' },
-   {
-      value: 'manual',
-      label: (
-         <>
-            <ShieldCheck size={14} />
-            Manual premium
-         </>
-      ),
-   },
-];
-
 const CATEGORY_META: Record<
    CategoryKey,
    { label: string; description: string; icon: typeof CreditCard; color: string }
 > = {
    paid: {
       label: 'Paid',
-      description: 'Active premium accounts in the Paid list',
+      description: 'Includes unverified billing sources',
       icon: CreditCard,
       color: '#10b981',
    },
@@ -119,13 +104,13 @@ const CATEGORY_META: Record<
    },
    free_plan: {
       label: 'Free Plan',
-      description: 'Accounts on the standard free plan',
+      description: 'Free accounts, including expired plans',
       icon: UserX,
       color: '#64748b',
    },
    inactive: {
       label: 'Inactive',
-      description: 'Cancelled or expired subscriptions',
+      description: 'Deleted accounts or no active access',
       icon: UserX,
       color: '#ef4444',
    },
@@ -164,9 +149,18 @@ const getStatus = (record: SubscriptionRecord): StatusKey => {
 };
 
 const API_CATEGORY = {
-   all: 'all', paid: 'paid', manual: 'manual_premium', trial: 'free_trial',
+   all: 'all', paid: 'paid', manual: 'manual_premium', trial: 'free_trials',
    free_plan: 'free_plan', inactive: 'inactive', unverified: 'unverified',
 } as const;
+
+function categoryKey(value: unknown): CategoryKey | 'all' {
+   if (typeof value !== 'string') return 'all';
+   const key = value.trim().toLowerCase();
+   if (key === 'manual_premium') return 'manual';
+   if (key === 'free_trials' || key === 'free_trial') return 'trial';
+   if (key === 'free') return 'free_plan';
+   return Object.prototype.hasOwnProperty.call(CATEGORY_META, key) ? key as CategoryKey : 'all';
+}
 
 type AccountRow = {
    id: number;
@@ -181,11 +175,10 @@ type AccountRow = {
 
 function toRecord(account: AccountRow): SubscriptionRecord {
    const sub = account.subscription;
-   const category = account.category === 'manual_premium' ? 'manual'
-      : ['free_trials', 'free_trial'].includes(account.category) ? 'trial' : account.category;
+   const category = categoryKey(account.category);
    return {
       id: account.id, subscriptionId: sub?.id ?? null,
-      accountCategory: Object.prototype.hasOwnProperty.call(CATEGORY_META, category) ? category as CategoryKey : 'unverified',
+      accountCategory: category === 'all' ? 'unverified' : category,
       reason: account.account_status_reason, isDeleted: account.is_deleted,
       user: account.owner, subscription_owner: account.owner,
       plan_type: sub?.plan_type ?? null, status: sub?.status ?? null,
@@ -248,61 +241,50 @@ export default function SubscriptionsPage() {
    const router = useRouter();
    const [error, setError] = useState<string | null>(null);
    const { search: query, clearSearch } = usePageSearch();
-   const [category, setCategory] = useState<'all' | CategoryKey>('all');
+   const requested = categoryKey(router.query.category);
+   const category = requested === 'unverified' ? 'paid' : requested;
+   const search = query.trim().slice(0, 255);
    const [updatingId, setUpdatingId] = useState<string | number | null>(null);
-   const [page, setPage] = useState(1);
+   const filterKey = JSON.stringify([category, search]);
+   const [pagination, setPagination] = useState({ filterKey, page: 1 });
+   const page = pagination.filterKey === filterKey ? pagination.page : 1;
    const [manualOpen, setManualOpen] = useState(false);
    const [manualEmail, setManualEmail] = useState('');
    const [manualMonths, setManualMonths] = useState('12');
    const [manualReason, setManualReason] = useState('');
 
    const queryClient = useQueryClient();
-   useEffect(() => {
-      if (!router.isReady) return;
-      const requestedCategory =
-         typeof router.query.category === 'string' ? router.query.category : 'all';
-      setCategory(
-         Object.prototype.hasOwnProperty.call(CATEGORY_META, requestedCategory)
-            ? (requestedCategory as CategoryKey)
-            : 'all',
-      );
-   }, [router.isReady, router.query.category]);
+   const statistics = useQuery({
+      queryKey: ['subscription-statistics'],
+      queryFn: getSubscriptionStatistics,
+      staleTime: 60_000,
+   });
 
    const subscriptions = useQuery({
-      queryKey: ['admin-subscriptions', category, query.trim(), page],
+      queryKey: ['admin-subscriptions', 'grouped', category, search, page],
       enabled: router.isReady,
       queryFn: async ({ signal }) => {
-         const { data } = await api.get<{
-            data: AccountRow[]; meta: PaginationMeta;
-            statistics: AdminSubscriptionStatistics & { unverified: number };
-         }>('/v2/admin/subscription-accounts', {
-            params: { page, per_page: 20, category: API_CATEGORY[category], search: query.trim() || undefined },
-            signal,
-         });
-         return { records: data.data.map(toRecord), statistics: data.statistics, meta: data.meta };
+         const data = await subscriptionAccounts<AccountRow>(API_CATEGORY[category], search, page, signal);
+         return { records: data.data.map(toRecord), meta: data.meta };
       },
    });
    const visibleRecords = subscriptions.data?.records ?? [];
-   const listStatistics = subscriptions.data?.statistics;
-   const meta = subscriptions.data?.meta ?? { current_page: page, per_page: 20, total: 0, last_page: 1 };
+   const listStatistics = statistics.data;
+   const meta = subscriptions.data?.meta ?? { current_page: page, per_page: 20, total: 0, last_page: page };
    const loading = subscriptions.isPending;
    const loadError = subscriptions.isError ? 'Unable to load subscription accounts.' : null;
    const counts = {
-      paid: listStatistics?.paid ?? 0, manual: listStatistics?.manual_premium ?? 0,
+      paid: Number(listStatistics?.paid ?? 0) + Number(listStatistics?.unverified ?? 0), manual: listStatistics?.manual_premium ?? 0,
       trial: listStatistics?.free_trials ?? 0, free_plan: listStatistics?.free_plan ?? 0,
-      inactive: listStatistics?.inactive ?? 0, unverified: listStatistics?.unverified ?? 0,
    };
-   useEffect(() => { setPage(1); }, [query, category]);
    useEffect(() => {
-      if (subscriptions.data && page > meta.last_page) setPage(meta.last_page);
-   }, [subscriptions.data, meta.last_page, page]);
-   const hasFilters = Boolean(query.trim()) || category !== 'all';
-
-   const view: ViewKey = category === 'manual' ? 'manual' : 'all';
+      if (pagination.filterKey !== filterKey || page > meta.last_page) {
+         setPagination({ filterKey, page: Math.max(1, Math.min(page, meta.last_page)) });
+      }
+   }, [filterKey, pagination.filterKey, page, meta.last_page]);
+   const hasFilters = Boolean(search) || category !== 'all';
 
    const selectCategory = (nextCategory: 'all' | CategoryKey) => {
-      setCategory(nextCategory);
-      setPage(1);
       router.replace(
          {
             pathname: '/subscriptions',
@@ -315,8 +297,6 @@ export default function SubscriptionsPage() {
 
    const clearFilters = () => {
       clearSearch();
-      setCategory('all');
-      setPage(1);
       router.replace({ pathname: '/subscriptions', query: {} }, undefined, { shallow: true });
    };
 
@@ -393,14 +373,6 @@ export default function SubscriptionsPage() {
                   </Box>
                </Flex>
                <Flex direction="column" align="end" css={{ gap: '$2' }}>
-                  <SegmentedTabs
-                     tabs={VIEW_TABS}
-                     value={view}
-                     onChange={(next) => selectCategory(next === 'manual' ? 'manual' : 'all')}
-                     ariaLabel="Subscription views"
-                     className="subscriptions-view-tabs"
-                  />
-                  {category === 'manual' && (
                      <Button
                         type="button"
                         bordered
@@ -411,25 +383,25 @@ export default function SubscriptionsPage() {
                      >
                         Add manual subscription
                      </Button>
-                  )}
                </Flex>
             </Flex>
          </Box>
 
+         {statistics.isError && <p role="alert">Account totals are unavailable.</p>}
          <OverviewCardGrid>
-            {(['paid', 'manual', 'trial', 'free_plan', 'inactive', 'unverified'] as const).map((key) => {
+            {(['paid', 'manual', 'trial', 'free_plan'] as const).map((key) => {
                const cardMeta = CATEGORY_META[key];
                const Icon = cardMeta.icon;
                return (
                   <OverviewCard
                      key={key}
                      label={cardMeta.label}
-                     value={!listStatistics && subscriptions.isError ? '—' : counts[key].toLocaleString()}
+                     value={counts[key].toLocaleString()}
                      description={cardMeta.description}
                      icon={Icon}
                      color={cardMeta.color}
                      active={category === key}
-                     loading={!listStatistics && loading}
+                     loading={statistics.isPending}
                      onClick={() => selectCategory(category === key ? 'all' : key)}
                   />
                );
@@ -454,7 +426,6 @@ export default function SubscriptionsPage() {
                      <option value="trial">Free Trial</option>
                      <option value="free_plan">Free Plan</option>
                      <option value="inactive">Inactive</option>
-                     <option value="unverified">Unverified</option>
                   </FilterSelect>
                </label>
                {hasFilters && (
@@ -642,7 +613,7 @@ export default function SubscriptionsPage() {
                   flat
                   size="m"
                   disabled={page <= 1 || loading}
-                  onPress={() => setPage((value) => value - 1)}
+                  onPress={() => setPagination({ filterKey, page: page - 1 })}
                >
                   Previous
                </Button>
@@ -654,7 +625,7 @@ export default function SubscriptionsPage() {
                   flat
                   size="m"
                   disabled={page >= meta.last_page || loading}
-                  onPress={() => setPage((value) => value + 1)}
+                  onPress={() => setPagination({ filterKey, page: page + 1 })}
                >
                   Next
                </Button>

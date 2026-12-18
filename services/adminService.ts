@@ -151,8 +151,20 @@ export const getFamilyStatistics = async (): Promise<AdminFamilyStatistics> => {
 };
 
 export const getSubscriptionStatistics = async (): Promise<AdminSubscriptionStatistics> => {
-     const response = await api.get<{ data: AdminSubscriptionStatistics }>('/v1/admin/subscriptions/statistics');
-     return response.data.data;
+     type StatisticsPayload = Partial<AdminSubscriptionStatistics> & {
+          paid_subscribers?: number; free_trial?: number; total?: number;
+     };
+     const response = await api.get<{ data: StatisticsPayload }>('/v1/admin/subscriptions/statistics');
+     const stats = response.data.data;
+     return {
+          paid: stats.paid ?? stats.paid_subscribers ?? 0,
+          manual_premium: stats.manual_premium ?? 0,
+          free_trials: stats.free_trials ?? stats.free_trial ?? 0,
+          free_plan: stats.free_plan ?? 0,
+          inactive: stats.inactive ?? 0,
+          unverified: stats.unverified ?? 0,
+          total_accounts: stats.total_accounts ?? stats.total ?? 0,
+     };
 };
 
 export const getAllAppUsers = async (): Promise<User[]> => {

@@ -7,12 +7,11 @@ import { SegmentedTabs } from '@/components/shared/segmented-tabs';
 import { usePageSearch } from '@/lib/context/searchContext';
 import { Button } from '@/components/ui/button';
 import { AppLoadingState } from '@/components/shared/app-loading-state';
-import { Activity, AlertCircle, RefreshCw } from 'lucide-react';
-import { OverviewCard, OverviewCardGrid } from '@/components/shared/overview-card';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 import { EventPerson } from './event-person';
 import { eventProperties, formatEventName } from './event-fields';
-import { ProviderDataTable } from './provider-data-table';
+import { chartNames, ProviderDataTable } from './provider-data-table';
 
 type Provider = 'posthog' | 'revenuecat';
 type Event = {
@@ -38,19 +37,6 @@ type Data = {
     chart_name?: string;
   };
 };
-const charts = [
-  'actives',
-  'actives_new',
-  'churn',
-  'conversion_to_paying',
-  'customers_new',
-  'initial_conversion',
-  'mrr',
-  'revenue',
-  'trials',
-  'trials_new',
-  'trial_conversion_rate',
-];
 const fieldClass =
   'h-9 rounded-xl border border-border bg-background/60 px-3 text-xs font-medium text-foreground disabled:opacity-50';
 export function ProviderAnalytics({ source }: { source: Provider }) {
@@ -206,9 +192,9 @@ export function ProviderAnalytics({ source }: { source: Provider }) {
                   setPage(1);
                 }}
               >
-                {charts.map((c) => (
+                {Object.keys(chartNames).map((c) => (
                   <option key={c} value={c}>
-                    {c.replaceAll('_', ' ')}
+                    {chartNames[c]}
                   </option>
                 ))}
               </select>
@@ -219,26 +205,19 @@ export function ProviderAnalytics({ source }: { source: Provider }) {
             Refresh
           </Button>
           <span className="ml-auto text-[11px] text-muted-foreground">
-            Search the loaded events using the navbar
+            {source === 'posthog' ? 'Search the loaded events using the navbar' : 'The date range applies to the trend table.'}
           </span>
         </form>
       </div>
 
-      {/** 
-    <OverviewCardGrid columns={3}>
-      <OverviewCard label="Records on this page" value={query.isError ? '—' : rows.length} description={source === 'posthog' ? 'Captured product events' : 'Stored billing webhook events'} icon={Activity} color="#f28c18" loading={query.isPending} />
-      <OverviewCard label="Reporting window" value={`${period.slice(0, -1)} days`} description="Selected reporting period" icon={Clock3} color="#8b5cf6" />
-      <OverviewCard label="Data availability" value={query.isPending ? 'Loading' : query.isError ? 'Unavailable' : status ? 'Limited' : 'Available'} description={source === 'posthog' ? 'Source · PostHog' : 'Source · RevenueCat'} icon={Database} color="#10b981" />
-    </OverviewCardGrid>
-    */}
       <div className="glass-panel platform-provider-results">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 px-5 py-4">
           <div>
             <h3 className="text-sm font-semibold">
-              {source === 'posthog' ? 'Product event stream' : 'Billing intelligence'}
+              {source === 'posthog' ? 'Product event stream' : 'Subscription performance'}
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              {source === 'posthog' ? 'Events captured by PostHog' : 'RevenueCat billing metrics'}
+              {source === 'posthog' ? 'Events captured by PostHog' : 'Current overview and historical trends'}
             </p>
           </div>
           <span className="rounded-full border border-border bg-muted/40 px-3 py-1 text-[11px] font-medium">
@@ -294,7 +273,6 @@ export function ProviderAnalytics({ source }: { source: Provider }) {
               )}
               {source === 'revenuecat' && (
                 <>
-                  <h3 className="text-sm font-semibold">RevenueCat aggregate metrics</h3>
                   <div className="grid gap-5">
                     {(['overview', 'chart'] as const).map((key) => (
                       <section
@@ -303,14 +281,14 @@ export function ProviderAnalytics({ source }: { source: Provider }) {
                       >
                         <h4 className="text-sm font-semibold capitalize">
                           {key === 'chart'
-                            ? (data?.metrics?.chart_name || 'Chart').replaceAll('_', ' ')
+                            ? chartNames[chart] + ' · Last ' + period.slice(0, -1) + ' days'
                             : 'Overview'}
                         </h4>
                         {data?.metrics?.[`${key}_status`] === 'available' ? (
-                          <ProviderDataTable value={data.metrics[key]} />
+                          <ProviderDataTable value={data.metrics[key]} chart={key === 'chart' ? chart : undefined} />
                         ) : (
                           <p className="py-6 text-center text-xs text-muted-foreground">
-                            Metrics unavailable. Check backend provider credentials.
+                            RevenueCat did not return this report.
                           </p>
                         )}
                       </section>
@@ -386,7 +364,6 @@ export function ProviderAnalytics({ source }: { source: Provider }) {
                     </button>
                     <span className="text-xs">
                       Page {previous?.page ?? page}
-                      {source === 'revenuecat' && ` · ${data?.pagination?.total ?? 0} events`}
                     </span>
                     <button disabled={!!previous || !hasNext || query.isFetching} onClick={() => setPage((p) => p + 1)}>
                       Next

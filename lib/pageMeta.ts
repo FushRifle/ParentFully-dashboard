@@ -5,6 +5,8 @@ export const pageMeta = {
    '/goal-categories': { title: 'Goal Categories', subtitle: 'Manage system goal categories' },
    '/routines': { title: 'Routines & Tasks', subtitle: 'All routines and their tasks' },
    '/discipline-plans': { title: 'Discipline Plans', subtitle: 'System discipline plan templates' },
+   '/food-menu': { title: 'Food Menu', subtitle: 'Manage the shared meal catalogue' },
+   '/food-menu/add': { title: 'Add meal', subtitle: 'Create a catalogue recipe' },
    '/subscriptions': { title: 'Subscriptions', subtitle: 'Manage billing plans and manual overrides' },
    '/rewards': { title: 'Rewards', subtitle: 'User reward history and claims' },
    '/referrals': { title: 'Referrals', subtitle: 'Parent Points reward claims and fulfilment' },
@@ -31,6 +33,7 @@ const legacyRouteMap: Record<string, PagePath> = {
 };
 
 export const getPageMeta = (pathname: string) => {
+   if (Object.prototype.hasOwnProperty.call(pageMeta, pathname)) return pageMeta[pathname as PagePath];
    const normalizedPath = `/${pathname.split('/').filter(Boolean)[0] ?? ''}`;
    const resolvedPath = legacyRouteMap[normalizedPath] ?? normalizedPath;
 

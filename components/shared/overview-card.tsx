@@ -35,6 +35,9 @@ export const OverviewCard = ({
    decoration,
    illustration,
 }: OverviewCardProps) => {
+   const missingValue = value == null ||
+      (typeof value === 'number' && !Number.isFinite(value)) ||
+      (typeof value === 'string' && /^(?:NaN|[-—–]|[+-]?Infinity)?$/i.test(value.trim()));
    const content = (
       <>
          {illustration && (
@@ -48,7 +51,7 @@ export const OverviewCard = ({
             </span>
             <small>{label}</small>
          </span>
-         <strong>{loading ? '—' : value}</strong>
+         <strong>{loading || missingValue ? '0' : value}</strong>
          <p>{description}</p>
          {decoration && (
             <span className="overview-card-decoration">{decoration}</span>
